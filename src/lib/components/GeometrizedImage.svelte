@@ -4,8 +4,9 @@
 
 <script lang="ts">
 	import type { HTMLImgAttributes } from 'svelte/elements';
-	import type { GeometrizePlaceholder } from '../core/types.js';
+	import type { GeometrizeHandoff, GeometrizeIdle, GeometrizePlaceholder, GeometrizeReveal } from '../core/types.js';
 	import { shapeFragments, shapeGroupOpen } from '../core/svg.js';
+	import { distancesFrom, originOf, photoPieces, shapeBoxes, type GeometrizeFrom } from '../core/motion.js';
 
 	export interface GeometrizeSource {
 		srcset: string;
@@ -14,7 +15,18 @@
 		sizes?: string;
 	}
 
-	export type GeometrizeReveal = 'fade' | 'pop' | 'scatter';
+	// how long one shape takes, where nothing is asked for: the ones that travel need longer
+	const SHAPE_MS: Record<GeometrizeReveal, number> = {
+		none: 0,
+		fade: 400,
+		pop: 400,
+		scatter: 400,
+		draw: 900,
+		unfold: 550,
+		burst: 800,
+		swirl: 900,
+		drop: 650
+	};
 
 	export type GeometrizeObjectFit = 'cover' | 'contain' | 'fill' | 'none' | 'scale-down';
 
@@ -26,8 +38,38 @@
 		alt: string;
 		/** Class applied to the wrapper element. */
 		class?: string;
-		/** How each shape animates in: plain fade, scale-in pop, or fly-in scatter. Default 'fade'. */
+		/**
+		 * How each shape arrives. Default 'fade'. `pop` scales in, `scatter` flies in
+		 * from its own direction, `draw` traces its outline and then fills, `unfold`
+		 * opens like folded paper, `burst` flies out of one point, `swirl` spirals in
+		 * around one, `drop` falls into place. `none`: they are simply there, and the
+		 * photo waits for nothing.
+		 */
 		reveal?: GeometrizeReveal;
+		/**
+		 * Where the reveal and the handoff start, spreading across the picture from
+		 * there: a side, 'center', or a point as fractions, e.g. `[0.3, 0.7]` for a
+		 * face. Default: fit order, the picture's big regions first.
+		 */
+		from?: GeometrizeFrom;
+		/**
+		 * How the photo takes over once loaded. Default 'open': through the shapes.
+		 * `flip` turns each shape over to its piece of the photo, `assemble` flies the
+		 * pieces in, `fade` crossfades (the lightest, for a page with many photos).
+		 */
+		handoff?: GeometrizeHandoff;
+		/**
+		 * Melts the shapes into each other: a blur, in % of the box's width. 2 looks like
+		 * the photo out of focus, which is what a quiet `handoff="fade"` needs — hard
+		 * edges ghost through a half-faded photo. Default 0.
+		 */
+		soften?: number;
+		/**
+		 * What the shapes do while the photo is still on its way, after the reveal:
+		 * `shimmer` passes a wave through them, `drift` floats them. It stops off
+		 * screen and when the photo lands. Default 'none'.
+		 */
+		idle?: GeometrizeIdle;
 		/**
 		 * Total time (ms) until the last shape starts appearing. Derives per-shape
 		 * stagger from the shape count so the reveal spans a fixed budget.
@@ -36,12 +78,12 @@
 		revealMs?: number;
 		/** Delay between consecutive shapes appearing, in ms. Default 15. Ignored when `revealMs` is set. */
 		stagger?: number;
-		/** Fade-in duration of each individual shape, in ms. Default 400. */
+		/** How long each individual shape takes to arrive, in ms. Default 400; 550–900 for the reveals that travel. */
 		shapeDuration?: number;
 		/**
 		 * How long the photo takes to replace the shapes once loaded, in ms: it opens
 		 * through them smallest first, slowing as the big ones open, then fills the
-		 * gaps. Default 1300.
+		 * gaps. Default 1300; 400 for `handoff="fade"`.
 		 */
 		fadeDuration?: number;
 		/** object-fit for the photo (and matching SVG preserveAspectRatio). Default 'cover'. */
@@ -61,10 +103,14 @@
 		alt,
 		class: className = '',
 		reveal: revealKind = 'fade',
+		from,
+		handoff: handoffKind = 'open',
+		soften = 0,
+		idle = 'none',
 		revealMs,
 		stagger = 15,
-		shapeDuration = 400,
-		fadeDuration = 1300,
+		shapeDuration = SHAPE_MS[revealKind] ?? 400,
+		fadeDuration = handoffKind === 'fade' ? 400 : 1300,
 		objectFit = 'cover',
 		objectPosition = 'center',
 		onload,
@@ -78,6 +124,8 @@
 	let loaded = $state(false);
 	let handoff: { src: string; id: string } | undefined = $state();
 	let handoffRunning = $state(false);
+	let root: HTMLElement | undefined = $state();
+	let offscreen = $state(false);
 	let revealToken = 0; // bumped on every src/sources change to cancel a stale pending reveal
 
 	const fragments = $derived(shapeFragments(placeholder));
@@ -117,10 +165,12 @@
 		const svg = from.closest('.geometrize')?.querySelector('svg');
 		let wait = 0;
 		for (const a of svg?.getAnimations?.({ subtree: true }) ?? []) {
+			if ((a as CSSAnimation).animationName?.startsWith('geometrize-idle')) continue;
 			const delay = a.effect?.getTiming().delay ?? 0;
 			if (typeof a.currentTime === 'number') wait = Math.max(wait, delay - a.currentTime);
 		}
-		return wait;
+		// the reveals that travel need the last shape most of the way in, not just begun
+		return SHAPE_MS[revealKind] > 400 ? wait + Math.max(0, shapeDuration - 600) : wait;
 	}
 
 	function reveal() {
@@ -135,7 +185,7 @@
 					requestAnimationFrame(() =>
 						requestAnimationFrame(() => {
 							if (token !== revealToken) return;
-							if (matchMedia?.('(prefers-reduced-motion: reduce)').matches) loaded = true;
+							if (handoffKind === 'fade' || matchMedia?.('(prefers-reduced-motion: reduce)').matches) loaded = true;
 							else handoff = { src: e2.currentSrc || e2.src, id: `geometrize-${++handoffs}` };
 						})
 					),
@@ -168,20 +218,74 @@
 		if (src || srcset || (sources && sources.length > 0)) reveal();
 	});
 
+	// Nothing to look at costs nothing: an idle animation never ends on its own.
+	$effect(() => {
+		if (idle === 'none' || !root || typeof IntersectionObserver === 'undefined') return;
+		const io = new IntersectionObserver(([entry]) => (offscreen = !entry.isIntersecting));
+		io.observe(root);
+		return () => io.disconnect();
+	});
+
 	// Each shape carries only its index; the stagger and the scatter direction are
 	// worked out in CSS from it, so the inline markup stays the shapes themselves.
-	const shapes = $derived(
+	// Effects that need to know where a shape is add its distance or its centre.
+	const wrap = (frags: string[], vars: (i: number) => string = () => '') =>
 		shapeGroupOpen(placeholder) +
-			fragments
-				.map((frag, i) =>
-					// a rotated shape keeps a wrapper: the reveal's CSS transform would
-					// replace its own transform attribute
-					frag.includes(' transform=')
-						? `<g style="--i:${i}">${frag}</g>`
-						: frag.replace(/^<\w+/, `$& style="--i:${i}"`)
-				)
-				.join('') +
-			`</g>`
+		frags
+			.map((frag, i) =>
+				// a rotated shape keeps a wrapper: the reveal's CSS transform would
+				// replace its own transform attribute
+				frag.includes(' transform=')
+					? `<g style="--i:${i}${vars(i)}">${frag}</g>`
+					: frag.replace(/^<\w+/, `$& style="--i:${i}${vars(i)}"`)
+			)
+			.join('') +
+		`</g>`;
+	const boxes = $derived(
+		from !== undefined || idle === 'shimmer' || revealKind === 'burst' || revealKind === 'swirl'
+			? shapeBoxes(placeholder)
+			: undefined
+	);
+	const shapes = $derived.by(() => {
+		let frags = fragments;
+		if (revealKind === 'draw') {
+			// an outline to trace, in the shape's own colour; pathLength makes every one 1 long
+			const line = Math.round(placeholder.fw * 0.35) / 100;
+			frags = fragments.map((frag) =>
+				frag.replace(/^<\w+/, '$& pathLength="1"').replace(/fill="(#[^"]*)"/, `$& stroke="$1" stroke-width="${line}"`)
+			);
+		}
+		if (!boxes) return wrap(frags);
+		const far = from !== undefined || idle === 'shimmer' ? distancesFrom(placeholder, from ?? 'left', false, boxes) : undefined;
+		const travels = revealKind === 'burst' || revealKind === 'swirl';
+		const [ox, oy] = originOf(placeholder, from);
+		return wrap(
+			frags,
+			(i) =>
+				(far ? `;--d:${far[i]}` : '') +
+				(travels ? `;--x:${Math.round(ox - boxes[i][0])}px;--y:${Math.round(oy - boxes[i][1])}px` : '')
+		);
+	});
+
+	// The handoff's own copy of the shapes, browser only: windows in a mask, or
+	// pieces painted with the photo. A stored v1 placeholder has no pieces, and
+	// opens instead.
+	const pieces = $derived(
+		handoff && (handoffKind === 'flip' || handoffKind === 'assemble')
+			? photoPieces(placeholder, `url(#${handoff.id})`)
+			: []
+	);
+	const takeover = $derived(pieces.length ? handoffKind : 'open');
+	const windows = $derived.by(() => {
+		if (!handoff) return '';
+		// a flip's two sides turn on one clock, so both go by the shape's centre
+		const far =
+			from !== undefined && boxes ? distancesFrom(placeholder, from, takeover !== 'flip', boxes) : undefined;
+		return wrap(pieces.length ? pieces : fragments, far && ((i) => `;--d:${far[i]}`));
+	});
+	// the piece's paint is in viewBox units; its group is stretched (see shapeGroupOpen)
+	const unstretch = $derived(
+		`scale(${Math.max(placeholder.fw - 1, 1) / placeholder.fw} ${Math.max(placeholder.fh - 1, 1) / placeholder.fh})`
 	);
 	const svgMarkup = $derived(
 		`<svg viewBox="0 0 ${placeholder.fw} ${placeholder.fh}" preserveAspectRatio="${preserveAspectRatio}" aria-hidden="true">` +
@@ -206,15 +310,39 @@
 	const imgHeight = $derived(height ?? placeholder.h);
 </script>
 
+{#snippet photo(mask?: string)}
+	<image
+		href={handoff?.src}
+		{...photoBox}
+		preserveAspectRatio={objectFit === 'fill' ? 'none' : 'xMidYMid slice'}
+		{mask}
+		onload={() => (handoffRunning = true)}
+		onerror={() => (loaded = true)}
+	/>
+{/snippet}
+
 <div
+	bind:this={root}
 	class="geometrize reveal-{revealKind} fit-{objectFit} {className}"
 	class:loaded
+	class:from={from !== undefined}
+	class:idle={idle !== 'none'}
+	class:offscreen
+	class:soft={soften > 0}
+	class:crossfade={handoffKind === 'fade'}
+	class:turning={takeover === 'flip' && handoffRunning}
+	class:vertical={from === 'top' || from === 'bottom'}
 	style:aspect-ratio="{placeholder.w} / {placeholder.h}"
 	style:--geometrize-shape-ms="{shapeDuration}ms"
 	style:--geometrize-fade-ms="{fadeDuration}ms"
 	style:--geometrize-last={Math.max(fragments.length - 1, 1)}
 	style:--geometrize-gap={effectiveStagger}
-	style:--geometrize-dist={revealKind === 'scatter' ? `${placeholder.fw * 0.1}px` : undefined}
+	style:--geometrize-dist={revealKind === 'scatter' || revealKind === 'drop' || idle === 'drift' || handoffKind === 'assemble'
+		? `${placeholder.fw * 0.1}px`
+		: undefined}
+	style:--geometrize-in={idle === 'none' ? undefined : `geometrize-shape-${revealKind === 'fade' ? 'in' : revealKind}`}
+	style:--geometrize-idle={idle === 'none' ? undefined : `geometrize-idle-${idle}`}
+	style:--geometrize-soften={soften > 0 ? soften : undefined}
 	style:--geometrize-object-fit={objectFit}
 	style:--geometrize-object-position={objectPosition}
 	style:--geometrize-ratio={placeholder.w / placeholder.h}
@@ -233,7 +361,7 @@
 		<!-- the photo, cut out by the same shapes in the same order, then the gaps
 		     between them; once it is whole the real <img> takes over -->
 		<svg
-			class="handoff"
+			class="handoff {takeover}"
 			class:running={handoffRunning}
 			viewBox="0 0 {placeholder.fw} {placeholder.fh}"
 			{preserveAspectRatio}
@@ -242,18 +370,27 @@
 				if ((e.target as Element).classList.contains('geometrize-gaps')) loaded = true;
 			}}
 		>
-			<mask id={handoff.id} maskUnits="userSpaceOnUse" {...photoBox}>
-				{@html shapes}
-				<rect class="geometrize-gaps" {...photoBox} />
-			</mask>
-			<image
-				href={handoff.src}
-				{...photoBox}
-				preserveAspectRatio={objectFit === 'fill' ? 'none' : 'xMidYMid slice'}
-				mask="url(#{handoff.id})"
-				onload={() => (handoffRunning = true)}
-				onerror={() => (loaded = true)}
-			/>
+			{#if takeover === 'open'}
+				<mask id={handoff.id} maskUnits="userSpaceOnUse" {...photoBox}>
+					{@html windows}
+					<rect class="geometrize-gaps" {...photoBox} />
+				</mask>
+				{@render photo(`url(#${handoff.id})`)}
+			{:else}
+				<!-- the gaps fill in under the pieces, which are the same photo -->
+				<pattern id={handoff.id} patternUnits="userSpaceOnUse" patternTransform={unstretch} {...photoBox}>
+					<g transform="translate({-photoBox.x} {-photoBox.y})">{@render photo()}</g>
+				</pattern>
+				<image
+					class="geometrize-gaps"
+					href={handoff.src}
+					{...photoBox}
+					preserveAspectRatio={objectFit === 'fill' ? 'none' : 'xMidYMid slice'}
+					onload={() => (handoffRunning = true)}
+					onerror={() => (loaded = true)}
+				/>
+				{@html windows}
+			{/if}
 		</svg>
 	{/if}
 	{#if hasSrc}
@@ -336,6 +473,12 @@
 		width: min(100cqw, 100cqh * var(--geometrize-ratio), var(--geometrize-w));
 		height: min(100cqh, 100cqw / var(--geometrize-ratio), var(--geometrize-h));
 	}
+	/* The blur eats into the edges of the svg, so it reaches two blurs past the box. */
+	.soft :global(svg:not(.handoff)) {
+		filter: blur(calc(var(--geometrize-soften) * 1cqw));
+		scale: calc(1 + var(--geometrize-soften) * 0.04);
+	}
+
 	/* Once the photo is whole, stop painting the placeholder under it — a
 	   transparent PNG would otherwise show the shapes through forever. */
 	.loaded :global(svg) {
@@ -348,11 +491,19 @@
 	.geometrize :global(svg > g > *) {
 		transform-box: fill-box; /* scale/translate around each shape's own center, not the SVG origin */
 		transform-origin: center;
-		animation: geometrize-shape-in var(--geometrize-shape-ms, 400ms) ease-out both;
-		animation-delay: calc(
+		--at: calc(
 			pow(var(--i) / var(--geometrize-last), 1.6) * var(--geometrize-last) * var(--geometrize-gap) *
 				1ms
 		);
+		animation: geometrize-shape-in var(--geometrize-shape-ms, 400ms) ease-out both;
+		animation-delay: var(--at);
+	}
+	/* …or in step with its distance from where the effect starts, over the same time */
+	.from :global(svg > g > *) {
+		--at: calc(var(--d) * var(--geometrize-last) * var(--geometrize-gap) * 1ms);
+	}
+	.reveal-none :global(svg:not(.handoff) > g > *) {
+		animation: none;
 	}
 	.reveal-pop :global(svg > g > *) {
 		animation-name: geometrize-shape-pop;
@@ -362,6 +513,56 @@
 		animation-name: geometrize-shape-scatter;
 		--gdx: calc(cos(var(--i) * 2.39996rad) * var(--geometrize-dist));
 		--gdy: calc(sin(var(--i) * 2.39996rad) * var(--geometrize-dist));
+	}
+	/* traced with a dash as long as the outline (pathLength 1), then filled */
+	.reveal-draw :global(svg > g > *) {
+		animation-name: geometrize-shape-draw;
+		animation-timing-function: linear;
+		stroke-dasharray: 1 1;
+	}
+	.reveal-draw :global(svg > g > :is(line, path[fill='none'])) {
+		animation-name: geometrize-shape-trace;
+		animation-timing-function: ease-in-out;
+		--geometrize-in: geometrize-shape-trace;
+	}
+	/* the outline is only there to be traced: gone at rest, reduced motion included */
+	.reveal-draw :global(svg > g > :not(line, path[fill='none'])) {
+		stroke-opacity: 0;
+	}
+	/* a fold along the shape's own axis, a golden angle past the last one's */
+	.reveal-unfold :global(svg > g > *) {
+		animation-name: geometrize-shape-unfold;
+		animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+		--fold: calc(var(--i) * 137.5deg);
+	}
+	.reveal-burst :global(svg > g > *) {
+		animation-name: geometrize-shape-burst;
+		animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+	}
+	.reveal-swirl :global(svg > g > *) {
+		animation-name: geometrize-shape-swirl;
+		animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+	}
+	.reveal-drop :global(svg > g > *) {
+		animation-name: geometrize-shape-drop;
+		animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+		--tilt: calc(sin(var(--i) * 2.39996rad) * 24deg);
+	}
+
+	/* Waiting: a second animation, starting once the reveal has finished. */
+	.idle :global(svg:not(.handoff) > g > *) {
+		--gdx: calc(cos(var(--i) * 2.39996rad) * var(--geometrize-dist));
+		--gdy: calc(sin(var(--i) * 2.39996rad) * var(--geometrize-dist));
+		--rest: calc(var(--geometrize-last) * var(--geometrize-gap) * 1ms + var(--geometrize-shape-ms, 400ms));
+		animation-name: var(--geometrize-in), var(--geometrize-idle);
+		animation-duration: var(--geometrize-shape-ms, 400ms), 3200ms;
+		animation-delay: var(--at), calc(var(--rest) + 200ms + var(--d, 0) * 1500ms);
+		animation-iteration-count: 1, infinite;
+		animation-fill-mode: both, none;
+	}
+	/* held where it is, not reset: the photo may still be fading in over it */
+	.idle:is(.offscreen, .loaded) :global(svg:not(.handoff) > g > *) {
+		animation-play-state: running, paused;
 	}
 
 	@keyframes -global-geometrize-shape-in {
@@ -404,6 +605,118 @@
 		}
 	}
 
+	@keyframes -global-geometrize-shape-draw {
+		from {
+			stroke-dashoffset: 1;
+			fill-opacity: 0;
+			stroke-opacity: 1;
+			animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+		}
+		60% {
+			stroke-dashoffset: 0;
+			fill-opacity: 0;
+			stroke-opacity: 1;
+			animation-timing-function: ease-out;
+		}
+		to {
+			stroke-dashoffset: 0;
+			stroke-opacity: 0;
+		}
+	}
+
+	@keyframes -global-geometrize-shape-trace {
+		from {
+			stroke-dashoffset: 1;
+		}
+		to {
+			stroke-dashoffset: 0;
+		}
+	}
+
+	@keyframes -global-geometrize-shape-unfold {
+		from {
+			opacity: 0;
+			transform: rotate(var(--fold)) scale(0, 1) rotate(calc(-1 * var(--fold)));
+		}
+		15% {
+			opacity: 1;
+		}
+		to {
+			opacity: 1;
+			transform: rotate(var(--fold)) scale(1, 1) rotate(calc(-1 * var(--fold)));
+		}
+	}
+
+	@keyframes -global-geometrize-shape-burst {
+		from {
+			opacity: 0;
+			transform: translate(var(--x, 0), var(--y, 0)) scale(0.1);
+		}
+		20% {
+			opacity: 1;
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
+	}
+
+	/* a turn about the point (--x, --y) away from the shape's own centre */
+	@keyframes -global-geometrize-shape-swirl {
+		from {
+			opacity: 0;
+			transform: translate(var(--x, 0), var(--y, 0)) rotate(-110deg) scale(0.3)
+				translate(calc(-1 * var(--x, 0px)), calc(-1 * var(--y, 0px)));
+		}
+		30% {
+			opacity: 1;
+		}
+		to {
+			opacity: 1;
+			transform: translate(var(--x, 0), var(--y, 0)) rotate(0deg) scale(1)
+				translate(calc(-1 * var(--x, 0px)), calc(-1 * var(--y, 0px)));
+		}
+	}
+
+	@keyframes -global-geometrize-shape-drop {
+		from {
+			opacity: 0;
+			transform: translate(0, calc(-2.5 * var(--geometrize-dist, 0px))) rotate(var(--tilt, 0deg));
+		}
+		25% {
+			opacity: 1;
+		}
+		to {
+			opacity: 1;
+			transform: translate(0, 0) rotate(0deg);
+		}
+	}
+
+	@keyframes -global-geometrize-idle-shimmer {
+		0%,
+		40%,
+		100% {
+			opacity: 1;
+			animation-timing-function: ease-in-out;
+		}
+		18% {
+			opacity: 0.4;
+			animation-timing-function: ease-in-out;
+		}
+	}
+
+	@keyframes -global-geometrize-idle-drift {
+		0%,
+		100% {
+			translate: 0 0;
+			animation-timing-function: ease-in-out;
+		}
+		50% {
+			translate: calc(var(--gdx, 0px) * 0.14) calc(var(--gdy, 0px) * 0.14);
+			animation-timing-function: ease-in-out;
+		}
+	}
+
 	picture {
 		position: absolute;
 		inset: 0;
@@ -434,11 +747,86 @@
 			ease-out both paused;
 		animation-delay: calc(var(--u) * (1 + 0.7 * var(--u)) * 0.43 * var(--geometrize-fade-ms, 1300ms));
 	}
+	.from .handoff :global(mask > g > *),
+	.from .handoff :global(g > g > *) {
+		--u: var(--d);
+	}
+
+	/* Pieces: the shapes painted with the photo, so it moves with them. */
+	.geometrize .handoff:is(.flip, .assemble) :global(> g > *) {
+		--u: calc(1 - var(--i) / var(--geometrize-last));
+		fill-opacity: 1;
+		stroke-opacity: 1;
+		stroke-dasharray: none;
+		animation: geometrize-window calc(0.27 * var(--geometrize-fade-ms, 1300ms)) cubic-bezier(0.22, 1, 0.36, 1)
+			both paused;
+		/* the big ones further apart, as in the open handoff: on an even pace the end rushed */
+		--turn: calc(var(--u) * (1 + 0.7 * var(--u)));
+		animation-delay: calc(var(--turn) * 0.27 * var(--geometrize-fade-ms, 1300ms));
+	}
+	.geometrize.from .handoff:is(.flip, .assemble) :global(> g > *) {
+		--u: var(--d);
+	}
+	/* a shape turns edge-on, then the photo side of it turns to face you */
+	.geometrize .handoff.flip :global(> g > *) {
+		animation-name: geometrize-turn;
+		animation-duration: calc(0.18 * var(--geometrize-fade-ms, 1300ms));
+		animation-delay: calc((var(--turn) * 0.365 + 0.04) * var(--geometrize-fade-ms, 1300ms));
+	}
+	.turning :global(svg:not(.handoff) > g > *) {
+		--u: calc(1 - var(--i) / var(--geometrize-last));
+		scale: 0 1;
+		transition: scale calc(0.06 * var(--geometrize-fade-ms, 1300ms)) ease-in;
+		/* the last one is down before the gaps start to fill, at 0.73 */
+		transition-delay: calc(
+			var(--u) * (1 + 0.7 * var(--u)) * 0.365 * var(--geometrize-fade-ms, 1300ms)
+		);
+	}
+	.turning.from :global(svg:not(.handoff) > g > *) {
+		--u: var(--d);
+	}
+	.turning.vertical :global(svg:not(.handoff) > g > *) {
+		scale: 1 0;
+	}
+	.vertical .handoff {
+		--geometrize-edge: scale(1, 0);
+	}
+	.geometrize .handoff.assemble :global(> g > *) {
+		--gdx: calc(cos(var(--i) * 2.39996rad) * var(--geometrize-dist));
+		--gdy: calc(sin(var(--i) * 2.39996rad) * var(--geometrize-dist));
+		animation-name: geometrize-assemble;
+	}
+
+	@keyframes -global-geometrize-turn {
+		from {
+			transform: var(--geometrize-edge, scale(0, 1));
+		}
+		to {
+			transform: scale(1, 1);
+		}
+	}
+
+	@keyframes -global-geometrize-assemble {
+		from {
+			opacity: 0;
+			transform: translate(calc(var(--gdx) * 2), calc(var(--gdy) * 2)) rotate(calc(sin(var(--i) * 1.7rad) * 70deg))
+				scale(0.4);
+		}
+		25% {
+			opacity: 1;
+		}
+		to {
+			opacity: 1;
+			transform: translate(0, 0) rotate(0deg) scale(1);
+		}
+	}
+
 	.handoff :global(.geometrize-gaps) {
 		animation: geometrize-shape-in calc(var(--geometrize-fade-ms, 1300ms) * 0.27) ease-out both paused;
 		animation-delay: calc(var(--geometrize-fade-ms, 1300ms) * 0.73);
 	}
 	.handoff.running :global(mask > g > *),
+	.geometrize .handoff.running:is(.flip, .assemble) :global(> g > *),
 	.handoff.running :global(.geometrize-gaps) {
 		animation-play-state: running;
 	}
@@ -461,15 +849,28 @@
 		transition: opacity 150ms linear;
 	}
 
+	/* handoff="fade": nothing in between, the photo over the shapes */
+	.crossfade img.loaded {
+		transition-duration: var(--geometrize-fade-ms, 400ms);
+		transition-timing-function: ease-in-out;
+	}
+	.crossfade.loaded :global(svg) {
+		transition-delay: var(--geometrize-fade-ms, 400ms);
+	}
+
 	/* nothing will ever add .loaded without JS — show the photo as it arrives */
 	@media (scripting: none) {
 		img {
 			opacity: 1;
 		}
+		/* and nothing will ever stop the idle motion under it: once is enough */
+		.idle :global(svg:not(.handoff) > g > *) {
+			animation-iteration-count: 1;
+		}
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.geometrize :global(svg > g > *) {
+		.geometrize.geometrize.geometrize :global(svg > g > *) {
 			animation: none;
 		}
 		img.loaded {

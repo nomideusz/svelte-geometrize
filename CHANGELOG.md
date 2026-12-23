@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.0 — 2026-12-23
+
+Everything here is opt-in. Without the new props, the markup, the reveal and the handoff are exactly 0.9.4's.
+
+### Added
+- **Three looks that tile the picture:** `mesh` (triangles that share their edges, no gaps), `stained-glass` (cells between dark leads) and `halftone` (dots). They come from a new `layout` option (`free`, `mesh`, `cells`, `dots`), also on `?layout=` and `--layout`. Tiles gather where the detail is. The placeholder format hasn't changed, so 0.7 and later draw them.
+- **Two more looks from fitted shapes:** `collage` and `threads`.
+- **Five reveals:** `draw`, `unfold`, `burst`, `swirl` and `drop`, next to `fade`, `pop` and `scatter`.
+- **`handoff`: how the photo takes over.** `open` is what it always did. `flip` turns each shape over to its piece of the photo, `assemble` flies the pieces in, and `fade` is a plain crossfade with no second svg.
+- **`from`: where the reveal and the handoff start** — a side, the centre, or a point such as `[0.3, 0.7]`.
+- **`idle`: `shimmer` or `drift`** while the photo is still on its way. Pauses off screen, stops when the photo lands.
+- **`effectsFor(placeholder)` picks the effects for you.** It finds the subject in the shapes themselves and returns the `reveal`, `handoff` and `from` that suit the picture: `<GeometrizedImage {placeholder} {src} {...effectsFor(placeholder)} />`. No photo and no new fit needed, so it works on stored placeholders.
+- **A quiet option:** `soften` melts the shapes into soft colour, and `reveal="none"` keeps them still, so with `handoff="fade"` the photo just comes into focus, as soon as it has loaded.
+- **`distancesFrom(placeholder, from)`**: how far each shape is from the start, for animations you write yourself.
+- With reduced motion, none of the new effects move. Checked in Chrome, Firefox and WebKit.
+
 ## 0.9.4 — 2026-10-29
 
 ### Fixed

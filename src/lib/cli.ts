@@ -18,7 +18,9 @@ function printHelp(): void {
 
 Options:
   -o, --out <path>       Output JSON file (single input) or directory (batch)
-  --preset <name>        triangles, low-poly, soft, mosaic or bubbles
+  --preset <name>        triangles, low-poly, soft, mosaic, bubbles, collage, threads,
+                         mesh, stained-glass or halftone
+  --layout <name>        free (default), mesh, cells or dots: tiles that cover the picture
   --shapes <n>           Shape count (default 100)
   --max-size <n>         Longest edge before fitting (default 128)
   --alpha <n>            Shape opacity 0–255 (default 128)
@@ -80,6 +82,10 @@ async function main(): Promise<void> {
 				break;
 			case '--alpha':
 				options.alpha = numValue(args, i);
+				i++;
+				break;
+			case '--layout':
+				options.layout = argValue(args, i);
 				i++;
 				break;
 			case '--shape-types':

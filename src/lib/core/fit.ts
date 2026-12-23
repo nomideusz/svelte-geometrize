@@ -1,6 +1,9 @@
 import { ImageRunner, Bitmap, ShapeTypes } from 'geometrizejs';
+import { layoutSteps } from './layouts.js';
 import { PRESETS } from './presets.js';
-import type { GeometrizeOptions, GeometrizePlaceholder, ShapeKind } from './types.js';
+import type { GeometrizeLayout, GeometrizeOptions, GeometrizePlaceholder, ShapeKind } from './types.js';
+
+const LAYOUTS: GeometrizeLayout[] = ['free', 'mesh', 'cells', 'dots'];
 
 const SHAPE_TYPE_MAP: Record<ShapeKind, number> = {
 	rectangle: ShapeTypes.RECTANGLE,
@@ -14,7 +17,7 @@ const SHAPE_TYPE_MAP: Record<ShapeKind, number> = {
 };
 
 export const DEFAULT_OPTIONS: Required<
-	Omit<GeometrizeOptions, 'maxSize' | 'seed' | 'targetScore' | 'preset'>
+	Omit<GeometrizeOptions, 'maxSize' | 'seed' | 'targetScore' | 'preset' | 'layout'>
 > & {
 	maxSize: number;
 	seed: number | false;
@@ -36,7 +39,12 @@ function resolveOptions(options: GeometrizeOptions) {
 	if (preset !== undefined && !Object.hasOwn(PRESETS, preset)) {
 		throw new Error(`Unknown preset "${preset}". Valid: ${Object.keys(PRESETS).join(', ')}`);
 	}
-	return { ...DEFAULT_OPTIONS, ...(preset && PRESETS[preset]), ...options };
+	const resolved = { ...DEFAULT_OPTIONS, ...(preset && PRESETS[preset]), ...options };
+	const layout = resolved.layout ?? 'free';
+	if (!LAYOUTS.includes(layout)) {
+		throw new Error(`Unknown layout "${layout}". Valid: ${LAYOUTS.join(', ')}`);
+	}
+	return { ...resolved, layout };
 }
 
 function resolveShapeTypes(kinds: ShapeKind[]): number[] {
@@ -142,6 +150,15 @@ export function* fitSteps(
 		bytes[i + 1] = Math.round(bytes[i + 1] * a + bgr * (1 - a));
 		bytes[i + 2] = Math.round(bytes[i + 2] * a + bb * (1 - a));
 		bytes[i + 3] = 255;
+	}
+	if (opts.layout !== 'free') {
+		const tiled = yield* layoutSteps(opts.layout, bytes, width, height, [br, bgr, bb], {
+			shapes: opts.shapes,
+			effort: opts.shapeMutationsPerStep,
+			random: opts.seed === false ? Math.random : mulberry32(opts.seed)
+		});
+		const { entries, fw, fh } = tiled;
+		return buildPlaceholder(tiled.bg ?? bg, fw, fh, sourceWidth, sourceHeight, entries, opts.alpha);
 	}
 	const bitmap = Bitmap.createFromByteArray(width, height, bytes);
 	// (geometrizejs's typings omit the runtime's second, background, argument)
@@ -264,7 +281,9 @@ export function optionsCacheKey(options: GeometrizeOptions = {}): string {
 		shapeMutationsPerStep: opts.shapeMutationsPerStep,
 		maxSize: opts.maxSize,
 		seed: opts.seed,
-		targetScore: opts.targetScore ?? null
+		targetScore: opts.targetScore ?? null,
+		// left out for free fits, so what they cached before layouts existed still hits
+		...(opts.layout !== 'free' && { layout: opts.layout })
 	};
 	return JSON.stringify(normalized);
 }

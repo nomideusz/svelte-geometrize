@@ -11,15 +11,47 @@ export type ShapeKind =
 	| 'line'
 	| 'quadratic-bezier';
 
+/**
+ * How the picture is cut up. `free`: shapes that overlap, each fitted over the
+ * ones before it. The rest are tiles that don't: `mesh`, a low-poly mesh of
+ * triangles; `cells`, stained-glass panes; `dots`, a halftone screen.
+ */
+export type GeometrizeLayout = 'free' | 'mesh' | 'cells' | 'dots';
+
 /** A named look — see `PRESETS`. */
-export type GeometrizePreset = 'triangles' | 'low-poly' | 'soft' | 'mosaic' | 'bubbles';
+export type GeometrizePreset =
+	| 'triangles'
+	| 'low-poly'
+	| 'soft'
+	| 'mosaic'
+	| 'bubbles'
+	| 'collage'
+	| 'threads'
+	| 'mesh'
+	| 'stained-glass'
+	| 'halftone';
+
+/** How each shape arrives; `none`: it is simply there. */
+export type GeometrizeReveal = 'none' | 'fade' | 'pop' | 'scatter' | 'draw' | 'unfold' | 'burst' | 'swirl' | 'drop';
+
+/** How the photo takes over from the shapes. */
+export type GeometrizeHandoff = 'open' | 'flip' | 'assemble' | 'fade';
+
+/** What the shapes do while the photo is still on its way. */
+export type GeometrizeIdle = 'none' | 'shimmer' | 'drift';
 
 export interface GeometrizeOptions {
 	/**
-	 * A named look: its `shapeTypes` and `alpha`. Set either yourself and yours
-	 * wins. Default: none (triangles at 128).
+	 * A named look: its `shapeTypes` and `alpha`, or its `layout`. Set any of them
+	 * yourself and yours wins. Default: none (triangles at 128).
 	 */
 	preset?: GeometrizePreset;
+	/**
+	 * How the picture is cut up. Default `'free'`. The tiled layouts bring their own
+	 * shapes, so `shapeTypes`, `candidateShapesPerStep` and `targetScore` only apply
+	 * to `'free'`.
+	 */
+	layout?: GeometrizeLayout;
 	/** Number of shapes to fit. More shapes = more detail, bigger payload. Default 100. */
 	shapes?: number;
 	/** Shape primitives to fit. Default ['triangle']. */

@@ -5,7 +5,7 @@ import type { Plugin } from 'vite';
 import { generatePlaceholder } from '../node/index.js';
 import { optionsCacheKey } from '../core/fit.js';
 import { PRESETS } from '../core/presets.js';
-import type { GeometrizeOptions, GeometrizePreset, ShapeKind } from '../core/types.js';
+import type { GeometrizeLayout, GeometrizeOptions, GeometrizePreset, ShapeKind } from '../core/types.js';
 
 export interface GeometrizePluginOptions extends GeometrizeOptions {
 	/**
@@ -150,6 +150,8 @@ function parseQueryOptions(query: URLSearchParams): GeometrizeOptions {
 	if (targetScore !== undefined) options.targetScore = targetScore;
 	const preset = query.get('preset');
 	if (preset) options.preset = preset as GeometrizePreset;
+	const layout = query.get('layout');
+	if (layout) options.layout = layout as GeometrizeLayout;
 	const shapeTypes = query.get('shapeTypes');
 	if (shapeTypes) options.shapeTypes = shapeTypes.split(',') as ShapeKind[];
 	return options;
